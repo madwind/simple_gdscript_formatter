@@ -49,11 +49,11 @@ jobs:
 
           mkdir -p "$package_dir/addons"
           cp -R addons/simple_gdscript_formatter "$package_dir/addons/"
-          cp LICENSE README.md "$package_dir/"
+          cp LICENSE README.md "$package_dir/addons/simple_gdscript_formatter/"
 
           (
             cd "$package_dir"
-            zip -r "../../$archive" addons LICENSE README.md
+            zip -r "../../$archive" addons
           )
 
       - name: Publish release
