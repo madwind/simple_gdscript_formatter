@@ -1,6 +1,7 @@
 extends SceneTree
 ## Check all formatter addon scripts without rewriting their contents.
 
+const MemberTests = preload("member_organization.gd")
 const GDScriptFormatter = preload("res://addons/simple_gdscript_formatter/gdscript/formatter.gd")
 const ShaderFormatter = preload("res://addons/simple_gdscript_formatter/shader/formatter.gd")
 
@@ -38,6 +39,8 @@ func _initialize() -> void:
 	)
 	var paths: Array[String] = []
 	var failed := not _collect_scripts("res://addons/simple_gdscript_formatter/", paths)
+	if not MemberTests.new().run():
+		failed = true
 	if not _check_shader():
 		failed = true
 	if paths.is_empty():

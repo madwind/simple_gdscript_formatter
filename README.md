@@ -11,12 +11,15 @@ dependencies.
 
 Godot shader files (`.gdshader`) are also supported by a separate formatter.
 
-Formatting conservatively organizes declarations by default, while preserving
-strings, comments, and declaration-associated annotations. Variables and inner
-classes stay in their original positions to preserve initialization order and
-Inspector groups. Script annotations, warning regions, and standalone comments
-also act as ordering boundaries. Other declarations, such as functions, are
-sorted within those boundaries, including inside nested classes.
+GDScript member organization is enabled by default. Independent variables
+follow Godot's style order, with public variables before private ones. If a
+variable reads an earlier variable, the earlier declaration stays first.
+Exported properties keep their relative order in the Inspector.
+
+The formatter leaves calls, property access, forward references, and other
+initializers it cannot safely analyze in place. Members cannot move across
+these declarations, Inspector groups, warning regions, standalone comments,
+or inner classes. Each inner class is organized separately.
 
 Set `simple_gdscript_formatter/organize_members` to `false` in Project Settings
 to preserve all declaration order. Set `simple_gdscript_formatter/line_width`
