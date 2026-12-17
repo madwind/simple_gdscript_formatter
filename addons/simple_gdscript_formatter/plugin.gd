@@ -1,7 +1,8 @@
 @tool
 extends EditorPlugin
 
-const Formatter = preload("formatter.gd")
+const GDScriptFormatter = preload("gdscript/formatter.gd")
+const ShaderFormatter = preload("shader/formatter.gd")
 const FORMAT_SHORTCUT = "simple_gdscript_formatter/format"
 const OPEN_EXTERNAL_SHORTCUT = "simple_gdscript_formatter/open_external"
 const OPEN_EXTERNAL_SETTING = &"simple_gdscript_formatter/open_in_external_editor"
@@ -30,8 +31,11 @@ func _enter_tree():
 
 
 func _register_project_settings() -> void:
-	_register_setting(Formatter.ORGANIZE_MEMBERS_SETTING, Formatter.DEFAULT_ORGANIZE_MEMBERS)
-	_register_setting(Formatter.LINE_WIDTH_SETTING, Formatter.DEFAULT_LINE_WIDTH)
+	_register_setting(
+		GDScriptFormatter.ORGANIZE_MEMBERS_SETTING,
+		GDScriptFormatter.DEFAULT_ORGANIZE_MEMBERS
+	)
+	_register_setting(GDScriptFormatter.LINE_WIDTH_SETTING, GDScriptFormatter.DEFAULT_LINE_WIDTH)
 	_register_setting(OPEN_EXTERNAL_SETTING, DEFAULT_OPEN_EXTERNAL)
 
 
@@ -95,12 +99,11 @@ func _format_editor(current_editor) -> void:
 	if not code_edit:
 		return
 	var code = code_edit.text
-	var formatter = Formatter.new()
 	var formatted_code: String
 	if current_editor.is_class("ShaderTextEditor"):
-		formatted_code = formatter.format_shader(code_edit)
+		formatted_code = ShaderFormatter.new().format(code_edit)
 	else:
-		formatted_code = formatter.format(code_edit)
+		formatted_code = GDScriptFormatter.new().format(code_edit)
 	if formatted_code && code != formatted_code:
 		var scroll_horizontal = code_edit.scroll_horizontal
 		var scroll_vertical = code_edit.scroll_vertical

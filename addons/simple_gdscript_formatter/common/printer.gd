@@ -1,5 +1,5 @@
 extends RefCounted
-## This module knows only layout, never GDScript syntax.
+## Render a layout using the requested line width and indentation.
 
 const Doc = preload("doc.gd")
 const K = Doc.Kind
@@ -47,6 +47,8 @@ func print_doc(
 			K.CONCAT:
 				for i in range(doc.children.size() - 1, -1, -1):
 					stack.append([level, flat, doc.children[i]])
+			K.ROOT:
+				stack.append([0, flat, doc.children[0]])
 			K.INDENT:
 				stack.append([level + doc.amount, flat, doc.children[0]])
 			K.GROUP:
@@ -83,6 +85,8 @@ func _fits(remaining: int, stack: Array, tab_size: int) -> bool:
 				if doc.force_break and flat:
 					return false
 				stack.append([command[0], flat, doc.children[0]])
+			K.ROOT:
+				stack.append([0, flat, doc.children[0]])
 			K.INDENT:
 				stack.append([command[0] + doc.amount, flat, doc.children[0]])
 			K.CONCAT:

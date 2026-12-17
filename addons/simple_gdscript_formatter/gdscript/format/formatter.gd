@@ -4,7 +4,7 @@ extends RefCounted
 
 const Cst = preload("../syntax/cst.gd")
 const Token = preload("../syntax/token.gd")
-const Doc = preload("doc.gd")
+const Doc = preload("../../common/doc.gd")
 const N = Cst.Kind
 const K = Token.Kind
 const MAX_PRESERVED_BLANK_LINES := 1

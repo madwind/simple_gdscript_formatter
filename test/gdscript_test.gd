@@ -27,7 +27,7 @@ enum {
 
 const DEFAULT_LIMIT := 3
 const TYPED_LIMIT: int = 8
-const TokenScript = preload("res://addons/simple_gdscript_formatter/syntax/token.gd")
+const TokenScript = preload("res://addons/simple_gdscript_formatter/gdscript/syntax/token.gd")
 
 static var multiplier: int = 2
 
@@ -499,7 +499,7 @@ class PreloadedChild extends TokenScript:
 	pass
 
 
-class PathChild extends "res://addons/simple_gdscript_formatter/syntax/token.gd":
+class PathChild extends "res://addons/simple_gdscript_formatter/gdscript/syntax/token.gd":
 	pass
 
 

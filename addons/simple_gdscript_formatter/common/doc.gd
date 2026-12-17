@@ -8,6 +8,7 @@ enum Kind {
 	CONCAT,
 	INDENT,
 	GROUP,
+	ROOT,
 }
 
 
@@ -56,4 +57,10 @@ static func group(child, force_break := false):
 	var result = Layout.new(Kind.GROUP)
 	result.children = [child]
 	result.force_break = force_break
+	return result
+
+
+static func root(child):
+	var result = Layout.new(Kind.ROOT)
+	result.children = [child]
 	return result

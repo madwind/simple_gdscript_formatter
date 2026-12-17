@@ -20,9 +20,9 @@ sorted within those boundaries, including inside nested classes.
 
 Set `simple_gdscript_formatter/organize_members` to `false` in Project Settings
 to preserve all declaration order. Set `simple_gdscript_formatter/line_width`
-to change the editor formatter's GDScript wrapping target (default `100`). The
+to change the wrapping target for both GDScript and shaders (default `100`). The
 formatter uses Godot's editor indentation settings for both indentation and
-the width of tabs when measuring GDScript lines.
+the width of tabs when measuring lines.
 
 The formatter supports nested classes, lambdas, match branches, annotations,
 typed collections, and multiline expressions. Both of the plugin's keyboard
