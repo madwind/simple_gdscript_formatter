@@ -4,26 +4,62 @@ extends RefCounted
 const Token = preload("token.gd")
 const Cst = preload("cst.gd")
 const ExpressionParser = preload("expression_parser.gd")
+const Lexer = preload("lexer.gd")
 const K = Token.Kind
 const N = Cst.Kind
+const TAB_INDENT_WIDTH := 4
 const DECLARATIONS = {
-	K.CLASS_NAME: N.CLASS_NAME_DECL, K.EXTENDS: N.EXTENDS_DECL,
-	K.CLASS: N.CLASS_DECL, K.VAR: N.VARIABLE_DECL, K.CONST: N.CONSTANT_DECL,
-	K.SIGNAL: N.SIGNAL_DECL, K.ENUM: N.ENUM_DECL, K.FUNC: N.FUNCTION_DECL,
+	K.CLASS_NAME: N.CLASS_NAME_DECL,
+	K.EXTENDS: N.EXTENDS_DECL,
+	K.CLASS: N.CLASS_DECL,
+	K.VAR: N.VARIABLE_DECL,
+	K.CONST: N.CONSTANT_DECL,
+	K.SIGNAL: N.SIGNAL_DECL,
+	K.ENUM: N.ENUM_DECL,
+	K.FUNC: N.FUNCTION_DECL,
 }
-const CLOSE = {K.LEFT_PAREN: K.RIGHT_PAREN, K.LEFT_BRACKET: K.RIGHT_BRACKET, K.LEFT_BRACE: K.RIGHT_BRACE}
+const CLOSE = {
+	K.LEFT_PAREN: K.RIGHT_PAREN,
+	K.LEFT_BRACKET: K.RIGHT_BRACKET,
+	K.LEFT_BRACE: K.RIGHT_BRACE
+}
 const STATEMENTS = {
-	K.IF: N.IF_STMT, K.ELIF: N.ELIF_CLAUSE, K.ELSE: N.ELSE_CLAUSE,
-	K.FOR: N.FOR_STMT, K.WHILE: N.WHILE_STMT, K.MATCH: N.MATCH_STMT,
-	K.RETURN: N.RETURN_STMT, K.BREAK: N.BREAK_STMT,
-	K.CONTINUE: N.CONTINUE_STMT, K.PASS: N.PASS_STMT,
+	K.IF: N.IF_STMT,
+	K.ELIF: N.ELIF_CLAUSE,
+	K.ELSE: N.ELSE_CLAUSE,
+	K.FOR: N.FOR_STMT,
+	K.WHILE: N.WHILE_STMT,
+	K.MATCH: N.MATCH_STMT,
+	K.RETURN: N.RETURN_STMT,
+	K.BREAK: N.BREAK_STMT,
+	K.CONTINUE: N.CONTINUE_STMT,
+	K.PASS: N.PASS_STMT,
 }
-const SUITES = [N.IF_STMT, N.ELIF_CLAUSE, N.ELSE_CLAUSE, N.FOR_STMT,
-	N.WHILE_STMT, N.MATCH_STMT, N.MATCH_BRANCH, N.FUNCTION_DECL, N.CLASS_DECL, N.LAMBDA_EXPR]
+const SUITES = [
+	N.IF_STMT,
+	N.ELIF_CLAUSE,
+	N.ELSE_CLAUSE,
+	N.FOR_STMT,
+	N.WHILE_STMT,
+	N.MATCH_STMT,
+	N.MATCH_BRANCH,
+	N.FUNCTION_DECL,
+	N.CLASS_DECL,
+	N.LAMBDA_EXPR
+]
 
 var tree
 var tokens: Array
 var cursor := 0
+
+
+func parse_source(source: String):
+	var lexer = Lexer.new()
+	var stream: Array = lexer.tokenize(source)
+	if not lexer.errors.is_empty():
+		return null
+	var syntax_tree = parse(stream)
+	return syntax_tree if syntax_tree.errors.is_empty() else null
 
 
 func parse(stream: Array):
@@ -54,8 +90,10 @@ func _parse_scope(parent_indent: int, kind: int, match_branches := false):
 		if _kind() == K.COMMENT:
 			# Comment indentation cannot open or close a language block. A comment
 			# before a dedent belongs to the outer scope when aligned with it.
-			var next := _next_code(cursor)
-			if _indent(cursor) <= parent_indent and (next >= tokens.size() or _indent(next) <= parent_indent):
+			var next := _next_significant(cursor)
+			if _indent(cursor) <= parent_indent and (
+				next >= tokens.size() or _indent(next) <= parent_indent
+			):
 				break
 			var comment = Cst.CstNode.new(N.COMMENT, cursor, cursor + 1)
 			block.children.append(comment)
@@ -143,7 +181,7 @@ func _parse_item(forced_kind := -1, stop_at_comma := false):
 		if _kind() == K.COMMENT:
 			cursor += 1
 		member.attributes["header_end"] = cursor
-		var next := _next_code(cursor)
+		var next := _next_significant(cursor)
 		if next < tokens.size() and _indent(next) > indentation:
 			var body = _parse_scope(indentation, N.BLOCK, kind == N.MATCH_STMT)
 			member.children.append(body)
@@ -154,13 +192,19 @@ func _parse_item(forced_kind := -1, stop_at_comma := false):
 
 func _read_header(member) -> void:
 	var saw_in := false
-	while cursor < tokens.size() and _kind() not in [K.NEWLINE, K.SEMICOLON] and _kind() not in CLOSE.values():
+	while cursor < tokens.size() and _kind() not in [
+		K.NEWLINE,
+		K.SEMICOLON
+	] and _kind() not in CLOSE.values():
 		if _kind() == K.COMMA and member.attributes.get("stop_at_comma", false):
 			return
 		if _kind() == K.FUNC and cursor != member.attributes.keyword:
 			var lambda = _parse_item(N.LAMBDA_EXPR, true)
 			member.children.append(lambda)
-			if lambda.attributes.has("body") and not lambda.attributes.body.attributes.get("inline", false):
+			if lambda.attributes.has("body") and not lambda.attributes.body.attributes.get(
+				"inline",
+				false
+			):
 				return
 		elif _kind() in CLOSE:
 			member.children.append(_parse_delimited())
@@ -173,6 +217,10 @@ func _read_header(member) -> void:
 			_skip_horizontal()
 			if _kind() == K.NEWLINE:
 				cursor += 1
+				# Blank and comment-only lines do not end an explicit continuation.
+				# Keep them in this header until its next code token.
+				while cursor < tokens.size() and tokens[cursor].is_trivia():
+					cursor += 1
 		else:
 			if _kind() == K.IN:
 				saw_in = true
@@ -183,6 +231,13 @@ func _parse_delimited():
 	var closing: int = CLOSE[_kind()]
 	var node = Cst.CstNode.new(N.DELIMITED, cursor)
 	node.attributes["open"] = cursor
+	var previous := _previous_significant(cursor - 1)
+	# Unlike array literals and subscripts, collection type arguments cannot
+	# contain implicit line continuations in Godot 4.7.
+	node.attributes["type_arguments"] = (
+		_kind() == K.LEFT_BRACKET and previous >= 0
+		and tokens[previous].text in ["Array", "Dictionary"]
+	)
 	cursor += 1
 	while cursor < tokens.size() and _kind() != closing:
 		if _kind() in CLOSE:
@@ -211,7 +266,9 @@ func _attach_comments(block, member) -> void:
 		if previous.kind != N.COMMENT:
 			break
 		var token = tokens[previous.first_token]
-		if token.end_line + 1 != next_line or _indent(previous.first_token) != member.attributes.indent:
+		if token.end_line + 1 != next_line or _indent(
+			previous.first_token
+		) != member.attributes.indent:
 			break
 		leading.push_front(block.children.pop_back())
 		next_line = token.start_line
@@ -241,10 +298,6 @@ func _next_significant(index: int) -> int:
 	return index
 
 
-func _next_code(index: int) -> int:
-	return _next_significant(index)
-
-
 func _previous_significant(index: int) -> int:
 	while index >= 0 and tokens[index].is_trivia():
 		index -= 1
@@ -260,7 +313,7 @@ func _indent(index: int) -> int:
 		if tokens[index].kind == K.SPACE:
 			width += tokens[index].text.length()
 		elif tokens[index].kind == K.TAB:
-			width += 4 * tokens[index].text.length()
+			width += TAB_INDENT_WIDTH * tokens[index].text.length()
 		else:
 			break
 		index += 1

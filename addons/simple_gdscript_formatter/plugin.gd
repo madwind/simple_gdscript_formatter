@@ -1,55 +1,72 @@
 @tool
 extends EditorPlugin
 
-const FORMAT_ACTION = &"simple_gdscript_formatter/format"
-const OPEN_EXTERNAL_ACTION = &"simple_gdscript_formatter/open_in_external_editor"
-const ORGANIZE_MEMBERS_SETTING = &"simple_gdscript_formatter/organize_members"
+const Formatter = preload("formatter.gd")
+const FORMAT_SHORTCUT = "simple_gdscript_formatter/format"
+const OPEN_EXTERNAL_SHORTCUT = "simple_gdscript_formatter/open_external"
+const OPEN_EXTERNAL_SETTING = &"simple_gdscript_formatter/open_in_external_editor"
+const DEFAULT_OPEN_EXTERNAL := true
 const FORMAT_MENU_ITEM = "Format GDScript / Shader"
+const OPEN_EXTERNAL_MENU_ITEM = "Open In External Editor"
+const RIDER_TAB_COLUMN_OFFSET := 3
 
-var format_key: InputEventKey
-var open_external_key: InputEventKey
+var format_shortcut: Shortcut
+var open_external_shortcut: Shortcut
 var connected_code_edit_handlers: Dictionary = {}
 
 
 func _enter_tree():
 	_register_project_settings()
+	format_shortcut = _register_ctrl_shortcut(FORMAT_SHORTCUT, FORMAT_MENU_ITEM, KEY_L, true)
+	open_external_shortcut = _register_ctrl_shortcut(
+		OPEN_EXTERNAL_SHORTCUT,
+		OPEN_EXTERNAL_MENU_ITEM,
+		KEY_E
+	)
 	add_tool_menu_item(FORMAT_MENU_ITEM, _on_format_code)
+	add_tool_menu_item(OPEN_EXTERNAL_MENU_ITEM, _open_external)
 	get_tree().node_added.connect(_on_editor_node_added)
 	call_deferred("_bind_code_edit_inputs")
-	if InputMap.has_action(FORMAT_ACTION):
-		InputMap.erase_action(FORMAT_ACTION)
-	InputMap.add_action(FORMAT_ACTION)
-
-	#Setting to enable/disable the open_in_external_editor feature
-	if not ProjectSettings.has_setting(OPEN_EXTERNAL_ACTION):
-		ProjectSettings.set_setting(OPEN_EXTERNAL_ACTION, true)
-		ProjectSettings.set_initial_value(OPEN_EXTERNAL_ACTION, true)
-
-	format_key = InputEventKey.new()
-	format_key.keycode = KEY_L
-	format_key.ctrl_pressed = true
-	format_key.alt_pressed = true
-	InputMap.action_add_event(FORMAT_ACTION, format_key)
-
-	add_tool_menu_item("Open In External Editor", _open_external)
-	if InputMap.has_action(OPEN_EXTERNAL_ACTION):
-		InputMap.erase_action(OPEN_EXTERNAL_ACTION)
-	InputMap.add_action(OPEN_EXTERNAL_ACTION)
-
-	open_external_key = InputEventKey.new()
-	open_external_key.keycode = KEY_E
-	open_external_key.ctrl_pressed = true
-	InputMap.action_add_event(OPEN_EXTERNAL_ACTION, open_external_key)
 
 
 func _register_project_settings() -> void:
-	ProjectSettings.add_property_info({
-		"name": ORGANIZE_MEMBERS_SETTING,
-		"type": TYPE_BOOL,
-	})
-	if not ProjectSettings.has_setting(ORGANIZE_MEMBERS_SETTING):
-		ProjectSettings.set_setting(ORGANIZE_MEMBERS_SETTING, true)
-	ProjectSettings.set_initial_value(ORGANIZE_MEMBERS_SETTING, true)
+	_register_setting(Formatter.ORGANIZE_MEMBERS_SETTING, Formatter.DEFAULT_ORGANIZE_MEMBERS)
+	_register_setting(Formatter.LINE_WIDTH_SETTING, Formatter.DEFAULT_LINE_WIDTH)
+	_register_setting(OPEN_EXTERNAL_SETTING, DEFAULT_OPEN_EXTERNAL)
+
+
+func _register_setting(setting: StringName, default_value: Variant) -> void:
+	if not ProjectSettings.has_setting(setting):
+		ProjectSettings.set_setting(setting, default_value)
+	ProjectSettings.set_initial_value(setting, default_value)
+	ProjectSettings.set_as_basic(setting, true)
+	ProjectSettings.add_property_info(
+		{
+			"name": setting,
+			"type": typeof(default_value),
+		}
+	)
+
+
+func _register_ctrl_shortcut(
+	path: String,
+	label: String,
+	keycode: Key,
+	alt_pressed := false
+) -> Shortcut:
+	var key := InputEventKey.new()
+	key.keycode = keycode
+	key.ctrl_pressed = true
+	key.alt_pressed = alt_pressed
+	var shortcut := Shortcut.new()
+	shortcut.resource_name = label
+	shortcut.events = [key]
+	# Keep bindings in Editor Settings across plugin reloads.
+	var settings = EditorInterface.get_editor_settings()
+	if settings.has_method("add_shortcut"):
+		settings.add_shortcut(path, shortcut)
+		return settings.get_shortcut(path)
+	return shortcut
 
 
 func _exit_tree():
@@ -57,9 +74,7 @@ func _exit_tree():
 	if get_tree().node_added.is_connected(_on_editor_node_added):
 		get_tree().node_added.disconnect(_on_editor_node_added)
 	remove_tool_menu_item(FORMAT_MENU_ITEM)
-	InputMap.erase_action(FORMAT_ACTION)
-	remove_tool_menu_item("Open In External Editor")
-	InputMap.erase_action(OPEN_EXTERNAL_ACTION)
+	remove_tool_menu_item(OPEN_EXTERNAL_MENU_ITEM)
 
 
 func _on_format_code():
@@ -70,13 +85,17 @@ func _on_format_code():
 
 
 func _format_editor(current_editor) -> void:
-	if not current_editor or (not current_editor.is_class("ScriptTextEditor") and not current_editor.is_class("ShaderTextEditor")):
+	if not current_editor or (
+		not current_editor.is_class("ScriptTextEditor") and not current_editor.is_class(
+			"ShaderTextEditor"
+		)
+	):
 		return
 	var code_edit = _find_code_edit(current_editor)
 	if not code_edit:
 		return
 	var code = code_edit.text
-	var formatter = preload("formatter.gd").new()
+	var formatter = Formatter.new()
 	var formatted_code: String
 	if current_editor.is_class("ShaderTextEditor"):
 		formatted_code = formatter.format_shader(code_edit)
@@ -108,7 +127,9 @@ func _bind_code_edit_inputs() -> void:
 
 
 func _on_editor_node_added(node: Node) -> void:
-	if node.is_class("ScriptEditor") or node.is_class("ShaderTextEditor") or node.is_class("CodeEdit"):
+	if node.is_class("ScriptEditor") or node.is_class("ShaderTextEditor") or node.is_class(
+		"CodeEdit"
+	):
 		call_deferred("_bind_code_edit_inputs")
 
 
@@ -144,7 +165,7 @@ func _find_code_edit(node):
 
 
 func _on_code_edit_gui_input(event: InputEvent, code_edit: CodeEdit) -> void:
-	if not _is_format_event(event):
+	if not _matches_shortcut(format_shortcut, event):
 		return
 	var current_editor = _find_text_editor_for_code_edit(code_edit)
 	if current_editor:
@@ -161,12 +182,8 @@ func _find_text_editor_for_code_edit(code_edit: CodeEdit):
 	return null
 
 
-func _is_format_event(event: InputEvent) -> bool:
-	if event.is_action_pressed(FORMAT_ACTION):
-		return true
-	if event is InputEventKey:
-		return event.pressed and not event.echo and event.keycode == KEY_L and event.ctrl_pressed and event.alt_pressed
-	return false
+func _matches_shortcut(shortcut: Shortcut, event: InputEvent) -> bool:
+	return event.is_pressed() and not event.is_echo() and shortcut.matches_event(event)
 
 
 func _get_focused_code_editor():
@@ -189,7 +206,9 @@ func _find_focused_shader_editor(node, focus_owner):
 		var current_editor = node.get_current_editor()
 		if current_editor and current_editor.is_class("ShaderTextEditor"):
 			var current_shader_code_edit = _find_code_edit(current_editor)
-			if (focus_owner and node.is_ancestor_of(focus_owner)) or (current_shader_code_edit and current_shader_code_edit.has_focus()):
+			if (focus_owner and node.is_ancestor_of(focus_owner)) or (
+				current_shader_code_edit and current_shader_code_edit.has_focus()
+			):
 				return current_editor
 	if node.is_class("ShaderTextEditor"):
 		var shader_code_edit = _find_code_edit(node)
@@ -206,31 +225,39 @@ func _open_external() -> void:
 	var script_editor := EditorInterface.get_script_editor()
 	var current_editor := script_editor.get_current_editor()
 	if current_editor and current_editor.is_class("ScriptTextEditor"):
-		var file: String = ProjectSettings.globalize_path(script_editor.get_current_script().resource_path)
+		var file: String = ProjectSettings.globalize_path(
+			script_editor.get_current_script().resource_path
+		)
 		var project: String = ProjectSettings.globalize_path("res://")
-		var exec_path: String = EditorInterface.get_editor_settings().get_setting("text_editor/external/exec_path")
-		var exec_flags: String = EditorInterface.get_editor_settings().get_setting("text_editor/external/exec_flags")
+		var exec_path: String = EditorInterface.get_editor_settings().get_setting(
+			"text_editor/external/exec_path"
+		)
+		var exec_flags: String = EditorInterface.get_editor_settings().get_setting(
+			"text_editor/external/exec_flags"
+		)
 		if exec_path and exec_flags:
 			var col = current_editor.get_base_editor().get_caret_column(0)
 			var line = current_editor.get_base_editor().get_caret_line(0)
 			if exec_path.contains("rider"):
-				var tabs := RegEx.create_from_string("\t*").search(current_editor.get_base_editor().get_line(line).substr(0, col))
+				var tabs := RegEx.create_from_string("\t*").search(
+					current_editor.get_base_editor().get_line(line).substr(0, col)
+				)
 				if tabs:
-					col += tabs.get_string().length() * 3
+					col += tabs.get_string().length() * RIDER_TAB_COLUMN_OFFSET
 			var arguments: Array[String] = []
 			for flag in exec_flags.split(" "):
-				arguments.append(flag.format({ "project": project, "col": col, "line": line + 1, "file": file }))
+				arguments.append(
+					flag.format({ "project": project, "col": col, "line": line + 1, "file": file })
+				)
 			OS.execute_with_pipe(exec_path, arguments, false)
 
 
 func _shortcut_input(event: InputEvent) -> void:
-	# Format the current GDScript or shader editor.
-	if _is_format_event(event):
+	if _matches_shortcut(format_shortcut, event):
 		_on_format_code()
 		get_tree().root.set_input_as_handled()
-	#Open in External Editor- uses ProjectSettings to enable or disable feature.
-	if ProjectSettings.get_setting(OPEN_EXTERNAL_ACTION, true):
-		if Input.is_action_pressed(OPEN_EXTERNAL_ACTION):
-			if event is InputEventKey and event.get_keycode_with_modifiers() == Key.KEY_E | KeyModifierMask.KEY_MASK_CTRL:
-				_open_external()
-				get_tree().root.set_input_as_handled()
+	elif ProjectSettings.get_setting(OPEN_EXTERNAL_SETTING, DEFAULT_OPEN_EXTERNAL) and (
+		_matches_shortcut(open_external_shortcut, event)
+	):
+		_open_external()
+		get_tree().root.set_input_as_handled()

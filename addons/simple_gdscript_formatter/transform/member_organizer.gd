@@ -1,58 +1,81 @@
 extends RefCounted
 ## Optional transformation controlled by simple_gdscript_formatter/organize_members.
-## Moving initializers can change behavior.
+## Initializers and annotation-region boundaries retain their source order.
 
-const Lexer = preload("../syntax/lexer.gd")
+enum MemberRank {
+	BARRIER = -1,
+	SIGNAL = 0,
+	ENUM = 10,
+	CONSTANT = 20,
+	STATIC_INITIALIZER = 70,
+	STATIC_FUNCTION = 71,
+	VIRTUAL_FUNCTION = 72,
+	INPUT_CALLBACK = 77,
+	FUNCTION = 80,
+}
+
 const Parser = preload("../syntax/parser.gd")
 const Cst = preload("../syntax/cst.gd")
 const Token = preload("../syntax/token.gd")
 const N = Cst.Kind
+const PRIVATE_MEMBER_OFFSET := 1
+const VIRTUAL_FUNCTIONS := ["_init", "_enter_tree", "_ready", "_process", "_physics_process"]
 
 var tree
 
 
 func organize(source: String) -> String:
-	var lexer = Lexer.new()
-	tree = Parser.new().parse(lexer.tokenize(source))
-	if not lexer.errors.is_empty() or not tree.errors.is_empty():
-		return source
+	var syntax_tree = Parser.new().parse_source(source)
+	return source if syntax_tree == null else organize_tree(syntax_tree)
+
+
+func organize_tree(syntax_tree) -> String:
+	tree = syntax_tree
 	return _scope_text(tree.root, 0, tree.tokens.size())
 
 
 func category(member) -> int:
-	var private_offset := 1 if tree.is_private(member) else 0
+	# Variables (including static and onready variables) must never move across
+	# one another. Inner classes can also have static initialization side effects.
+	if member.kind in [N.VARIABLE_DECL, N.CLASS_DECL]:
+		return MemberRank.BARRIER
+	# These annotations affect subsequent declarations, not just their attached
+	# member. Keep the boundary fixed so members cannot cross into another region.
+	for annotation in member.attributes.get("annotations", []):
+		if tree.tokens[annotation.first_token].text in [
+			"@tool",
+			"@icon",
+			"@static_unload",
+			"@abstract",
+			"@export_group",
+			"@export_subgroup",
+			"@export_category",
+			"@warning_ignore_start",
+			"@warning_ignore_restore",
+		]:
+			return MemberRank.BARRIER
+	var private_offset := PRIVATE_MEMBER_OFFSET if tree.is_private(member) else 0
 	match member.kind:
 		N.SIGNAL_DECL:
-			return 0
+			return MemberRank.SIGNAL
 		N.ENUM_DECL:
-			return 10
+			return MemberRank.ENUM
 		N.CONSTANT_DECL:
-			return 20 + private_offset
-		N.VARIABLE_DECL:
-			if tree.is_static(member):
-				return 30 + private_offset
-			for annotation in member.attributes.get("annotations", []):
-				if tree.tokens[annotation.first_token].text.begins_with("@export"):
-					return 40 + private_offset
-			if tree.has_annotation(member, "onready"):
-				return 60 + private_offset
-			return 50 + private_offset
+			return MemberRank.CONSTANT + private_offset
 		N.FUNCTION_DECL:
 			var name: String = tree.member_name(member)
 			if name == "_static_init":
-				return 70
+				return MemberRank.STATIC_INITIALIZER
 			if tree.is_static(member):
-				return 71
-			var virtuals := ["_init", "_enter_tree", "_ready", "_process", "_physics_process"]
-			if name in virtuals:
-				return 72 + virtuals.find(name)
+				return MemberRank.STATIC_FUNCTION
+			var virtual_index := VIRTUAL_FUNCTIONS.find(name)
+			if virtual_index >= 0:
+				return MemberRank.VIRTUAL_FUNCTION + virtual_index
 			if name.begins_with("_input") or name.begins_with("_unhandled"):
-				return 77
-			return 80 + private_offset
-		N.CLASS_DECL:
-			return 90
+				return MemberRank.INPUT_CALLBACK
+			return MemberRank.FUNCTION + private_offset
 	# Headers, unknown syntax, and standalone comments are ordering barriers.
-	return -1
+	return MemberRank.BARRIER
 
 
 func _scope_text(scope, first: int, last: int) -> String:
@@ -63,17 +86,24 @@ func _scope_text(scope, first: int, last: int) -> String:
 	for i in scope.children.size():
 		var member = scope.children[i]
 		var start := _line_start(member.first_token, first)
-		var end: int = _line_start(scope.children[i + 1].first_token, first) if i + 1 < scope.children.size() else last
+		var end: int = _line_start(
+			scope.children[i + 1].first_token,
+			first
+		) if i + 1 < scope.children.size() else last
 		var content: String = tree.text(start, end)
 		if member.kind == N.CLASS_DECL and member.attributes.has("body"):
 			var body = member.attributes.body
-			content = tree.text(start, body.first_token) + _scope_text(body, body.first_token, body.last_token) + tree.text(body.last_token, end)
+			content = tree.text(start, body.first_token) + _scope_text(
+				body,
+				body.first_token,
+				body.last_token
+			) + tree.text(body.last_token, end)
 		var rank := category(member)
-		if rank < 0:
+		if rank == MemberRank.BARRIER:
 			result += _flush(run) + content
 			run.clear()
 		else:
-			run.append({"rank": rank, "order": i, "text": content})
+			run.append({ "rank": rank, "order": i, "text": content })
 	return result + _flush(run)
 
 

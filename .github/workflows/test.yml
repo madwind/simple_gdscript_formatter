@@ -1,0 +1,39 @@
+name: Formatter Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GODOT_VERSION: "4.8"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Godot
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          binary="Godot_v${GODOT_VERSION}-stable_linux.x86_64"
+          install_dir="$RUNNER_TEMP/godot"
+          mkdir -p "$install_dir"
+          curl --fail --location --retry 3 \
+            "https://github.com/godotengine/godot-builds/releases/download/${GODOT_VERSION}-stable/$archive" \
+            --output "$install_dir/godot.zip"
+          unzip -q "$install_dir/godot.zip" -d "$install_dir"
+          mv "$install_dir/$binary" "$install_dir/godot"
+          chmod +x "$install_dir/godot"
+          echo "$install_dir" >> "$GITHUB_PATH"
+
+      - name: Check formatter addon scripts are unchanged after one formatting pass
+        run: godot --headless --path . --script test/run_tests.gd

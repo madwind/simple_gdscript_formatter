@@ -6,14 +6,46 @@ extends RefCounted
 ## directives from their original text.
 
 const OPERATORS: Array[String] = [
-	"<<=", ">>=", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
-	"==", "!=", "<=", ">=", "&&", "||", "<<", ">>", "->",
-	"=", "+", "-", "*", "/", "%", "<", ">", "&", "|", "^", "!", "~",
+	"<<=",
+	">>=",
+	"++",
+	"--",
+	"+=",
+	"-=",
+	"*=",
+	"/=",
+	"%=",
+	"&=",
+	"|=",
+	"^=",
+	"==",
+	"!=",
+	"<=",
+	">=",
+	"&&",
+	"||",
+	"<<",
+	">>",
+	"->",
+	"=",
+	"+",
+	"-",
+	"*",
+	"/",
+	"%",
+	"<",
+	">",
+	"&",
+	"|",
+	"^",
+	"!",
+	"~",
 ]
-const CONTROL_PAREN_WORDS := ["if", "for", "while", "switch"]
+const CONTROL_PAREN_WORDS := ["if", "for", "while", "switch", "return"]
 const UNARY_WORDS := ["return", "discard", "case"]
 const OPENERS := ["(", "[", "{"]
 const CLOSERS := [")", "]", "}"]
+const MIN_NEWLINES_FOR_BLANK_LINE := 2
 
 var source := ""
 var tokens: Array = []
@@ -26,6 +58,10 @@ var lines: Array[String] = []
 var current := ""
 var pending_newlines := 0
 var previous = null
+var case_levels: Array[int] = []
+var case_label := false
+var case_ternary_depth := 0
+var do_blocks: Array[bool] = []
 
 
 func format_source(code: String, indentation := "\t") -> String:
@@ -39,6 +75,10 @@ func format_source(code: String, indentation := "\t") -> String:
 	current = ""
 	pending_newlines = 0
 	previous = null
+	case_levels = []
+	case_label = false
+	case_ternary_depth = 0
+	do_blocks = []
 	if tokens.is_empty():
 		return ""
 
@@ -75,26 +115,47 @@ func _before_token(token: Dictionary) -> void:
 	if pending_newlines <= 0:
 		return
 	if current.is_empty():
-		if pending_newlines > 1 and not lines.is_empty() and lines[-1] != "" and token["text"] != "}":
+		var has_blank_line := pending_newlines >= MIN_NEWLINES_FOR_BLANK_LINE
+		if has_blank_line and not lines.is_empty() and lines[-1] != "" and token["text"] != "}":
 			lines.append("")
-	elif _breaks_at_source_newline(token):
+	elif (
+		previous["text"] == "," and paren_depth == 0 and bracket_depth == 0
+	) or _breaks_at_source_newline(token):
 		_newline()
 	pending_newlines = 0
 
 
 func _breaks_at_source_newline(token: Dictionary) -> bool:
-	if previous == null or token["kind"] == "line_comment" or token["kind"] not in ["word", "number", "string"] or token["text"] in ["{", "}", ";", ",", ")", "]", "."]:
+	if previous == null or token["kind"] == "line_comment" or token["kind"] not in [
+		"word",
+		"number",
+		"string"
+	] or token["text"] in ["{", "}", ";", ",", ")", "]", "."]:
 		return false
 	if previous["text"] == "}" and token["text"] == "else":
 		return false
 	if paren_depth > 0 or bracket_depth > 0:
 		return false
-	if previous["kind"] == "operator" or previous["text"] in OPENERS or previous["text"] in [",", ".", ":", "?", "return", "discard", "case", "else"]:
+	if previous["kind"] == "operator" or previous["text"] in OPENERS or previous["text"] in [
+		",",
+		".",
+		":",
+		"?",
+		"return",
+		"discard",
+		"case",
+		"else"
+	]:
 		return false
 	return true
 
 
 func _format_atom(token: Dictionary) -> void:
+	if token["text"] in ["case", "default"]:
+		_newline()
+		_end_case()
+		case_label = true
+		case_ternary_depth = 0
 	if previous != null:
 		if previous["kind"] in ["word", "number", "string"] or previous["text"] in CLOSERS:
 			_space()
@@ -113,7 +174,11 @@ func _format_operator(operator: String) -> void:
 			_emit(operator)
 		return
 	if unary:
-		if previous != null and (previous["kind"] == "operator" or previous["text"] in UNARY_WORDS or previous["text"] in ["?", ":"]):
+		if previous != null and (
+			previous["kind"] == "operator" or previous["text"] in UNARY_WORDS or previous[
+				"text"
+			] in ["?", ":"]
+		):
 			_space()
 		else:
 			_trim_right()
@@ -127,12 +192,24 @@ func _format_operator(operator: String) -> void:
 func _is_unary_position() -> bool:
 	if previous == null:
 		return true
-	return previous["kind"] == "operator" or previous["text"] in ["(", "[", "{", ",", ";", ":", "?", "return", "discard", "case"]
+	return previous["kind"] == "operator" or previous["text"] in [
+		"(",
+		"[",
+		"{",
+		",",
+		";",
+		":",
+		"?",
+		"return",
+		"discard",
+		"case"
+	]
 
 
 func _format_symbol(symbol: String) -> void:
 	match symbol:
 		"{":
+			do_blocks.append(previous != null and previous["text"] == "do")
 			_space()
 			_emit("{")
 			indent_level += 1
@@ -140,10 +217,17 @@ func _format_symbol(symbol: String) -> void:
 		"}":
 			if not current.is_empty():
 				_newline()
+			_end_case()
 			indent_level = maxi(0, indent_level - 1)
 			_emit("}")
+			var closes_do: bool = not do_blocks.is_empty() and do_blocks.pop_back()
 			var next_after_brace := _next_significant(cursor + 1)
-			if next_after_brace >= tokens.size() or tokens[next_after_brace]["text"] not in ["else", ";", ",", ")", "]"]:
+			var next_text: String = tokens[next_after_brace][
+				"text"
+			] if next_after_brace < tokens.size() else ""
+			if next_text not in ["else", ";", ",", ")", "]"] and not (
+				closes_do and next_text == "while"
+			):
 				_newline()
 		")":
 			_trim_right()
@@ -154,7 +238,9 @@ func _format_symbol(symbol: String) -> void:
 			_emit("]")
 			bracket_depth = maxi(0, bracket_depth - 1)
 		"(":
-			if previous != null and previous["kind"] == "word" and previous["text"] in CONTROL_PAREN_WORDS:
+			if previous != null and previous["kind"] == "word" and previous[
+				"text"
+			] in CONTROL_PAREN_WORDS:
 				_space()
 			_emit("(")
 			paren_depth += 1
@@ -175,11 +261,23 @@ func _format_symbol(symbol: String) -> void:
 			else:
 				_newline()
 		":":
+			if case_label and case_ternary_depth == 0:
+				_trim_right()
+				_emit(":")
+				_newline()
+				case_levels.append(indent_level)
+				indent_level += 1
+				case_label = false
+				return
+			if case_label:
+				case_ternary_depth -= 1
 			_trim_right()
 			_space()
 			_emit(":")
 			_space()
 		"?":
+			if case_label:
+				case_ternary_depth += 1
 			_space()
 			_emit("?")
 			_space()
@@ -188,6 +286,11 @@ func _format_symbol(symbol: String) -> void:
 			_emit(".")
 		_:
 			_emit(symbol)
+
+
+func _end_case() -> void:
+	if not case_levels.is_empty() and indent_level == case_levels[-1] + 1:
+		indent_level = case_levels.pop_back()
 
 
 func _format_line_comment(comment: String) -> void:
@@ -281,9 +384,18 @@ func _tokenize(code: String) -> Array:
 			continue
 		if line_start and character == "#":
 			var directive_start := index
-			while index < code.length() and code[index] not in ["\r", "\n"]:
+			while index < code.length():
+				if code[index] in ["\r", "\n"]:
+					if index == directive_start or code[index - 1] != "\\":
+						break
+					if code[index] == "\r" and index + 1 < code.length() and code[
+						index + 1
+					] == "\n":
+						index += 1
 				index += 1
-			result.append(_token("preprocessor", code.substr(directive_start, index - directive_start)))
+			result.append(
+				_token("preprocessor", code.substr(directive_start, index - directive_start))
+			)
 			line_start = false
 			continue
 		if character == "/" and index + 1 < code.length() and code[index + 1] == "/":
@@ -331,7 +443,9 @@ func _tokenize(code: String) -> Array:
 			result.append(_token("word", code.substr(word_start, index - word_start)))
 			line_start = false
 			continue
-		if _is_digit(character) or (character == "." and index + 1 < code.length() and _is_digit(code[index + 1])):
+		if _is_digit(character) or (
+			character == "." and index + 1 < code.length() and _is_digit(code[index + 1])
+		):
 			var number_start := index
 			index = _scan_number(code, index)
 			result.append(_token("number", code.substr(number_start, index - number_start)))
@@ -354,14 +468,31 @@ func _tokenize(code: String) -> Array:
 
 func _scan_number(code: String, start: int) -> int:
 	var index := start
-	if code[index] == "0" and index + 1 < code.length() and code[index + 1].to_lower() in ["x", "b"]:
+	if code[index] == "0" and index + 1 < code.length() and code[index + 1].to_lower() in [
+		"x",
+		"b"
+	]:
 		index += 2
-		while index < code.length() and (code[index].is_valid_int() or code[index].to_lower() in ["a", "b", "c", "d", "e", "f", "_"]):
+		while index < code.length() and (
+			code[index].is_valid_int() or code[index].to_lower() in [
+				"a",
+				"b",
+				"c",
+				"d",
+				"e",
+				"f",
+				"_"
+			]
+		):
+			index += 1
+		if index < code.length() and code[index] == "u":
 			index += 1
 		return index
 	while index < code.length() and (_is_digit(code[index]) or code[index] == "_"):
 		index += 1
-	if index < code.length() and code[index] == "." and not (index + 1 < code.length() and code[index + 1] == "."):
+	if index < code.length() and code[index] == "." and not (
+		index + 1 < code.length() and code[index + 1] == "."
+	):
 		index += 1
 		while index < code.length() and (_is_digit(code[index]) or code[index] == "_"):
 			index += 1
@@ -371,11 +502,14 @@ func _scan_number(code: String, start: int) -> int:
 			index += 1
 		while index < code.length() and (_is_digit(code[index]) or code[index] == "_"):
 			index += 1
+	# GLSL numeric suffixes belong to the literal, not a following identifier.
+	if index < code.length() and code[index] in ["f", "u"]:
+		index += 1
 	return index
 
 
 func _token(kind: String, text: String) -> Dictionary:
-	return {"kind": kind, "text": text}
+	return { "kind": kind, "text": text }
 
 
 func _is_digit(character: String) -> bool:
@@ -383,7 +517,11 @@ func _is_digit(character: String) -> bool:
 
 
 func _is_identifier_start(character: String) -> bool:
-	return not character.is_empty() and (character == "_" or (character >= "a" and character <= "z") or (character >= "A" and character <= "Z"))
+	return not character.is_empty() and (
+		character == "_" or (character >= "a" and character <= "z") or (
+			character >= "A" and character <= "Z"
+		)
+	)
 
 
 func _is_identifier_part(character: String) -> bool:

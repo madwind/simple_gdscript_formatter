@@ -7,11 +7,16 @@ const Token = preload("../syntax/token.gd")
 const Doc = preload("doc.gd")
 const N = Cst.Kind
 const K = Token.Kind
+const MAX_PRESERVED_BLANK_LINES := 1
+const DECLARATION_BLANK_LINES := 2
+const CONTINUATION_INDENT_LEVELS := 2
 
 var tree
 var tokens: Array
 var unary: Dictionary = {}
 var tight_after: Dictionary = {}
+var moved_commas: Dictionary = {}
+var commas_after: Dictionary = {}
 
 
 func format_script(syntax_tree):
@@ -19,12 +24,22 @@ func format_script(syntax_tree):
 	tokens = tree.tokens
 	unary = {}
 	tight_after = {}
+	moved_commas = {}
+	commas_after = {}
 	if not tree.errors.is_empty():
 		return Doc.text(tree.text(0, tokens.size()))
 	_collect_roles(tree.root)
 	if tree.root.children.is_empty():
 		return Doc.text("")
 	return Doc.concat([_format_scope(tree.root, true), Doc.line()])
+
+
+func format_expression(node, enum_body := false):
+	if node.kind == N.LAMBDA_EXPR:
+		return _format_member(node)
+	if node.attributes.has("open"):
+		return _format_delimited(node, enum_body)
+	return _format_sequence(node.first_token, node.last_token, node.children)
 
 
 func _collect_roles(node) -> void:
@@ -66,31 +81,37 @@ func _format_scope(scope, declarations := false):
 				parts.append(Doc.text(" "))
 			else:
 				var gap: int = tokens[member.first_token].start_line - tokens[end].end_line
-				var blank_lines := mini(1, maxi(0, gap - 1))
-				if declarations and (member.kind in [N.FUNCTION_DECL, N.CLASS_DECL] or previous.kind in [N.FUNCTION_DECL, N.CLASS_DECL]):
-					blank_lines = 2
+				var blank_lines := mini(MAX_PRESERVED_BLANK_LINES, maxi(0, gap - 1))
+				if declarations and (
+					member.kind in [N.FUNCTION_DECL, N.CLASS_DECL] or previous.kind in [
+						N.FUNCTION_DECL,
+						N.CLASS_DECL
+					]
+				):
+					blank_lines = DECLARATION_BLANK_LINES
 				for _i in blank_lines + 1:
 					parts.append(Doc.line())
-		parts.append(format_declaration(member) if declarations else format_statement(member))
+		parts.append(_format_member(member))
 		if member.last_token < tokens.size() and tokens[member.last_token].kind == K.SEMICOLON:
 			parts.append(Doc.text(";"))
+			if commas_after.has(member.last_token):
+				parts.append(Doc.text(" ,"))
+				commas_after.erase(member.last_token)
 		previous = member
 	return Doc.concat(parts)
-
-
-func format_declaration(node):
-	return _format_member(node)
-
-
-func format_statement(node):
-	return _format_member(node)
 
 
 func _format_member(node):
 	if node.kind == N.COMMENT:
 		return Doc.text(tokens[node.first_token].text)
 	var end: int = node.attributes.get("header_end", node.last_token)
-	var header = _format_sequence(node.first_token, end, node.children, false, node.kind == N.ENUM_DECL)
+	var header = _format_sequence(
+		node.first_token,
+		end,
+		node.children,
+		false,
+		node.kind == N.ENUM_DECL
+	)
 	if not node.attributes.has("body"):
 		return header
 	var body = node.attributes.body
@@ -98,14 +119,6 @@ func _format_member(node):
 	if body.attributes.get("inline", false):
 		return Doc.concat([header, Doc.text(" "), content])
 	return Doc.concat([header, Doc.indent(Doc.concat([Doc.line(), content]))])
-
-
-func format_expression(node, enum_body := false):
-	if node.kind == N.LAMBDA_EXPR:
-		return _format_member(node)
-	if node.attributes.has("open"):
-		return _format_delimited(node, enum_body)
-	return _format_sequence(node.first_token, node.last_token, node.children)
 
 
 func _format_delimited(node, enum_body: bool):
@@ -116,6 +129,14 @@ func _format_delimited(node, enum_body: bool):
 	var last := _last_content(open + 1, close)
 	if last < open + 1:
 		return Doc.text(tokens[open].text + tokens[close].text)
+	if node.attributes.get("type_arguments", false):
+		return Doc.concat(
+			[
+				Doc.text(tokens[open].text),
+				_format_sequence(open + 1, close, node.children),
+				Doc.text(tokens[close].text),
+			]
+		)
 	var is_brace: bool = tokens[open].kind == K.LEFT_BRACE
 	var enum_items: Array = node.attributes.get("expressions", [])
 	var multiline_enum := enum_body and enum_items.size() > 1
@@ -129,11 +150,17 @@ func _format_delimited(node, enum_body: bool):
 			add_comma = code_end
 	var content = _format_sequence(open + 1, close, node.children, true, false, add_comma)
 	var edge := " " if is_brace else ""
-	return Doc.group(Doc.concat([
-		Doc.text(tokens[open].text),
-		Doc.indent(Doc.concat([Doc.soft_line(edge), content])),
-		Doc.soft_line(edge), Doc.text(tokens[close].text),
-	]), forced)
+	return Doc.group(
+		Doc.concat(
+			[
+				Doc.text(tokens[open].text),
+				Doc.indent(Doc.concat([Doc.soft_line(edge), content])),
+				Doc.soft_line(edge),
+				Doc.text(tokens[close].text),
+			]
+		),
+		forced
+	)
 
 
 func _has_comment(first: int, last: int) -> bool:
@@ -143,7 +170,14 @@ func _has_comment(first: int, last: int) -> bool:
 	return false
 
 
-func _format_sequence(first: int, last: int, structures: Array, delimited := false, enum_body := false, add_comma := -1):
+func _format_sequence(
+	first: int,
+	last: int,
+	structures: Array,
+	delimited := false,
+	enum_body := false,
+	add_comma := -1
+):
 	var indexed := {}
 	_index_structures(structures, indexed)
 	var parts: Array = []
@@ -155,13 +189,17 @@ func _format_sequence(first: int, last: int, structures: Array, delimited := fal
 	var i := first
 	while i < last:
 		var token = tokens[i]
+		if moved_commas.has(i):
+			after_comma = true
+			i += 1
+			continue
 		if token.kind in [K.SPACE, K.TAB]:
 			i += 1
 			continue
 		if token.kind == K.NEWLINE:
 			pending_newline = previous >= 0
 			if continuation:
-				continuation_indent = 2
+				continuation_indent = CONTINUATION_INDENT_LEVELS
 			i += 1
 			continue
 		if previous >= 0:
@@ -170,7 +208,11 @@ func _format_sequence(first: int, last: int, structures: Array, delimited := fal
 			elif token.kind == K.COMMENT and not pending_newline:
 				parts.append(Doc.text("  "))
 			elif pending_newline or tokens[previous].kind == K.COMMENT:
-				parts.append(Doc.soft_line() if delimited and tokens[previous].kind != K.COMMENT else Doc.line())
+				parts.append(
+					Doc.soft_line() if delimited and tokens[
+						previous
+					].kind != K.COMMENT else Doc.line()
+				)
 			elif after_comma and delimited:
 				parts.append(Doc.soft_line())
 			else:
@@ -181,6 +223,7 @@ func _format_sequence(first: int, last: int, structures: Array, delimited := fal
 		var end := i + 1
 		if indexed.has(i):
 			var structure = indexed[i]
+			_attach_lambda_comma(structure, last)
 			content = format_expression(structure, enum_body and tokens[i].kind == K.LEFT_BRACE)
 			end = structure.last_token
 		else:
@@ -189,16 +232,37 @@ func _format_sequence(first: int, last: int, structures: Array, delimited := fal
 				continuation = true
 			if token.kind == K.COMMA:
 				after_comma = true
-		parts.append(Doc.indent(content, continuation_indent) if continuation_indent > 0 else content)
+		parts.append(
+			Doc.indent(content, continuation_indent) if continuation_indent > 0 else content
+		)
 		previous = _last_content(i, end)
 		# Lambda suites can own the newline before the next argument. Keep that
 		# break when the entire suite is emitted as a single structural child.
 		if end > previous + 1 and tokens[end - 1].end_line > tokens[previous].end_line:
 			pending_newline = true
-		if previous == add_comma:
+		if previous == add_comma or commas_after.has(previous):
 			parts.append(Doc.text(","))
+			commas_after.erase(previous)
 		i = end
 	return Doc.concat(parts)
+
+
+func _attach_lambda_comma(node, last: int) -> void:
+	if node.kind != N.LAMBDA_EXPR or not node.attributes.has("body"):
+		return
+	if node.attributes.body.attributes.get("inline", false):
+		return
+	var next: int = node.last_token
+	while next < last and tokens[next].is_trivia():
+		next += 1
+	if next >= last or tokens[next].kind != K.COMMA:
+		return
+	# A comma on its own line can become an invalid dedent when the argument
+	# list wraps. Emit it after the final body token, before any trailing comment.
+	var end := _last_code(node.first_token, node.last_token)
+	if end >= 0:
+		moved_commas[next] = true
+		commas_after[end] = true
 
 
 func _index_structures(children: Array, indexed: Dictionary) -> void:
@@ -216,7 +280,15 @@ func _space_between(left: int, right: int) -> String:
 		return "  "
 	if tight_after.has(left):
 		return ""
-	if b.kind in [K.COMMA, K.COLON, K.SEMICOLON, K.DOT, K.RIGHT_PAREN, K.RIGHT_BRACKET, K.RIGHT_BRACE]:
+	if b.kind in [
+		K.COMMA,
+		K.COLON,
+		K.SEMICOLON,
+		K.DOT,
+		K.RIGHT_PAREN,
+		K.RIGHT_BRACKET,
+		K.RIGHT_BRACE
+	]:
 		return ""
 	if a.kind in [K.DOT, K.DOLLAR]:
 		return ""
@@ -226,7 +298,15 @@ func _space_between(left: int, right: int) -> String:
 	if a.kind in [K.LEFT_PAREN, K.LEFT_BRACKET]:
 		return ""
 	if b.kind in [K.LEFT_PAREN, K.LEFT_BRACKET]:
-		if a.kind in [K.IDENTIFIER, K.ANNOTATION, K.SELF, K.SUPER, K.FUNC, K.RIGHT_PAREN, K.RIGHT_BRACKET] or a.kind == K.STRING:
+		if a.kind in [
+			K.IDENTIFIER,
+			K.ANNOTATION,
+			K.SELF,
+			K.SUPER,
+			K.FUNC,
+			K.RIGHT_PAREN,
+			K.RIGHT_BRACKET
+		] or a.kind == K.STRING:
 			return ""
 	return " "
 

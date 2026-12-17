@@ -1,7 +1,15 @@
 extends RefCounted
 ## Small, language-independent layout vocabulary.
 
-enum Kind { TEXT, LINE, SOFT_LINE, CONCAT, INDENT, GROUP }
+enum Kind {
+	TEXT,
+	LINE,
+	SOFT_LINE,
+	CONCAT,
+	INDENT,
+	GROUP,
+}
+
 
 class Layout:
 	var kind: int
@@ -9,6 +17,7 @@ class Layout:
 	var children: Array = []
 	var amount := 1
 	var force_break := false
+
 
 	func _init(layout_kind: int) -> void:
 		kind = layout_kind

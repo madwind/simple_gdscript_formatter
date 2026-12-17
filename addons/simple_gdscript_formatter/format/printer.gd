@@ -3,9 +3,16 @@ extends RefCounted
 
 const Doc = preload("doc.gd")
 const K = Doc.Kind
+const DEFAULT_LINE_WIDTH := 100
+const DEFAULT_TAB_WIDTH := 4
 
 
-func print_doc(document, indent_text := "\t", width := 100, tab_size := 4) -> String:
+func print_doc(
+	document,
+	indent_text := "\t",
+	width := DEFAULT_LINE_WIDTH,
+	tab_size := DEFAULT_TAB_WIDTH
+) -> String:
 	var stack: Array = [[0, false, document]]
 	var result := ""
 	var column := 0
@@ -25,7 +32,10 @@ func print_doc(document, indent_text := "\t", width := 100, tab_size := 4) -> St
 					pending_indent = false
 				result += doc.value
 				var newline: int = doc.value.rfind("\n")
-				column = _width(doc.value.substr(newline + 1), tab_size) if newline >= 0 else column + _width(doc.value, tab_size)
+				column = _width(
+					doc.value.substr(newline + 1),
+					tab_size
+				) if newline >= 0 else column + _width(doc.value, tab_size)
 			K.LINE, K.SOFT_LINE:
 				if doc.kind == K.SOFT_LINE and flat:
 					result += doc.value
@@ -42,8 +52,13 @@ func print_doc(document, indent_text := "\t", width := 100, tab_size := 4) -> St
 			K.GROUP:
 				var candidate: Array = stack.duplicate()
 				candidate.append([level, true, doc.children[0]])
-				var occupied := _width(indent_text.repeat(level), tab_size) if pending_indent else column
-				var fits: bool = not doc.force_break and (flat or _fits(width - occupied, candidate, tab_size))
+				var occupied := _width(
+					indent_text.repeat(level),
+					tab_size
+				) if pending_indent else column
+				var fits: bool = not doc.force_break and (
+					flat or _fits(width - occupied, candidate, tab_size)
+				)
 				stack.append([level, fits, doc.children[0]])
 	return result
 

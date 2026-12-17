@@ -2,18 +2,78 @@ extends RefCounted
 ## Pratt parsing over CST token ranges. Delimited nodes and lambda suites have
 ## already been recognized by recursive descent; no source rescanning is needed.
 
+# Matches Godot 4.6 GDScriptParser::Precedence. Power is left-associative.
+enum Precedence {
+	UNKNOWN = -1,
+	NONE = 0,
+	ASSIGNMENT,
+	CAST,
+	CONDITIONAL,
+	LOGICAL_OR,
+	LOGICAL_AND,
+	LOGICAL_NOT,
+	MEMBERSHIP,
+	COMPARISON,
+	BIT_OR,
+	BIT_XOR,
+	BIT_AND,
+	SHIFT,
+	ADDITION,
+	MULTIPLICATION,
+	UNARY_SIGN,
+	BIT_NOT,
+	POWER,
+	TYPE_CHECK,
+	AWAIT,
+	CALL,
+	MEMBER,
+	SUBSCRIPT,
+}
+
 const Cst = preload("cst.gd")
 const Token = preload("token.gd")
 const N = Cst.Kind
 const K = Token.Kind
-# Matches Godot 4.6 GDScriptParser::Precedence. Power is left-associative.
 const PRECEDENCE = {
-	"=": 1, ":=": 1, "+=": 1, "-=": 1, "*=": 1, "/=": 1, "%=": 1,
-	"**=": 1, "<<=": 1, ">>=": 1, "&=": 1, "|=": 1, "^=": 1,
-	"as": 2, "if": 3, "or": 4, "||": 4, "and": 5, "&&": 5,
-	"in": 7, "not": 7, "==": 8, "!=": 8, "<": 8, ">": 8, "<=": 8, ">=": 8,
-	"|": 9, "^": 10, "&": 11, "<<": 12, ">>": 12, "+": 13, "-": 13,
-	"*": 14, "/": 14, "%": 14, "**": 17, "is": 18,
+	"=": Precedence.ASSIGNMENT,
+	":=": Precedence.ASSIGNMENT,
+	"+=": Precedence.ASSIGNMENT,
+	"-=": Precedence.ASSIGNMENT,
+	"*=": Precedence.ASSIGNMENT,
+	"/=": Precedence.ASSIGNMENT,
+	"%=": Precedence.ASSIGNMENT,
+	"**=": Precedence.ASSIGNMENT,
+	"<<=": Precedence.ASSIGNMENT,
+	">>=": Precedence.ASSIGNMENT,
+	"&=": Precedence.ASSIGNMENT,
+	"|=": Precedence.ASSIGNMENT,
+	"^=": Precedence.ASSIGNMENT,
+	"as": Precedence.CAST,
+	"if": Precedence.CONDITIONAL,
+	"or": Precedence.LOGICAL_OR,
+	"||": Precedence.LOGICAL_OR,
+	"and": Precedence.LOGICAL_AND,
+	"&&": Precedence.LOGICAL_AND,
+	"in": Precedence.MEMBERSHIP,
+	"not": Precedence.MEMBERSHIP,
+	"==": Precedence.COMPARISON,
+	"!=": Precedence.COMPARISON,
+	"<": Precedence.COMPARISON,
+	">": Precedence.COMPARISON,
+	"<=": Precedence.COMPARISON,
+	">=": Precedence.COMPARISON,
+	"|": Precedence.BIT_OR,
+	"^": Precedence.BIT_XOR,
+	"&": Precedence.BIT_AND,
+	"<<": Precedence.SHIFT,
+	">>": Precedence.SHIFT,
+	"+": Precedence.ADDITION,
+	"-": Precedence.ADDITION,
+	"*": Precedence.MULTIPLICATION,
+	"/": Precedence.MULTIPLICATION,
+	"%": Precedence.MULTIPLICATION,
+	"**": Precedence.POWER,
+	"is": Precedence.TYPE_CHECK,
 }
 
 var tree
@@ -27,6 +87,48 @@ func annotate(syntax_tree) -> void:
 	tree = syntax_tree
 	tokens = tree.tokens
 	_annotate_node(tree.root)
+
+
+func parse_range(first: int, last: int, structures: Array) -> Array:
+	var saved_atoms := atoms
+	var saved_position := position
+	var saved_end := range_end
+	atoms = []
+	position = 0
+	range_end = last
+	var indexed := {}
+	for child in structures:
+		if child.attributes.has("open") or child.kind == N.LAMBDA_EXPR:
+			indexed[child.first_token] = child
+	var i := first
+	while i < last:
+		if indexed.has(i):
+			atoms.append(indexed[i])
+			i = indexed[i].last_token
+		elif tokens[i].is_trivia() or tokens[i].kind == K.BACKSLASH:
+			i += 1
+		else:
+			atoms.append(i)
+			i += 1
+	var result: Array = []
+	while position < atoms.size():
+		var before := position
+		if _text() in [",", ";", ":", "->", "when", "else"]:
+			position += 1
+			continue
+		var value = _expression(Precedence.NONE)
+		if _text() == ":":
+			var colon := _index()
+			position += 1
+			var right = _expression(Precedence.NONE)
+			value = _node(N.PAIR_EXPR, value.first_token, right.last_token, [value, right], colon)
+		result.append(value)
+		if before == position:
+			position += 1
+	atoms = saved_atoms
+	position = saved_position
+	range_end = saved_end
+	return result
 
 
 func _annotate_node(node) -> void:
@@ -58,7 +160,11 @@ func _annotate_node(node) -> void:
 			node.attributes["assignment"] = assignment
 			node.attributes["initializer"] = parse_range(assignment + 1, last, node.children)
 		if colon >= 0 and (assignment < 0 or colon < assignment):
-			node.attributes["type"] = parse_range(colon + 1, assignment if assignment >= 0 else last, node.children)
+			node.attributes["type"] = parse_range(
+				colon + 1,
+				assignment if assignment >= 0 else last,
+				node.children
+			)
 
 
 func _top_level_token(first: int, last: int, structures: Array, texts: Array) -> int:
@@ -76,48 +182,6 @@ func _top_level_token(first: int, last: int, structures: Array, texts: Array) ->
 	return -1
 
 
-func parse_range(first: int, last: int, structures: Array) -> Array:
-	var saved_atoms := atoms
-	var saved_position := position
-	var saved_end := range_end
-	atoms = []
-	position = 0
-	range_end = last
-	var indexed := {}
-	for child in structures:
-		if child.attributes.has("open") or child.kind == N.LAMBDA_EXPR:
-			indexed[child.first_token] = child
-	var i := first
-	while i < last:
-		if indexed.has(i):
-			atoms.append(indexed[i])
-			i = indexed[i].last_token
-		elif tokens[i].is_trivia() or tokens[i].kind == K.BACKSLASH:
-			i += 1
-		else:
-			atoms.append(i)
-			i += 1
-	var result: Array = []
-	while position < atoms.size():
-		var before := position
-		if _text() in [",", ";", ":", "->", "when", "else"]:
-			position += 1
-			continue
-		var value = _expression(0)
-		if _text() == ":":
-			var colon := _index()
-			position += 1
-			var right = _expression(0)
-			value = _node(N.PAIR_EXPR, value.first_token, right.last_token, [value, right], colon)
-		result.append(value)
-		if before == position:
-			position += 1
-	atoms = saved_atoms
-	position = saved_position
-	range_end = saved_end
-	return result
-
-
 func _expression(minimum: int):
 	var left = _prefix()
 	while position < atoms.size():
@@ -125,21 +189,26 @@ func _expression(minimum: int):
 		if not atom is int and atom.attributes.has("open"):
 			var open: int = tokens[atom.attributes.open].kind
 			if open in [K.LEFT_PAREN, K.LEFT_BRACKET]:
-				var precedence := 20 if open == K.LEFT_PAREN else 22
+				var precedence := Precedence.CALL if open == K.LEFT_PAREN else Precedence.SUBSCRIPT
 				if precedence < minimum:
 					break
 				position += 1
-				left = _node(N.CALL_EXPR if open == K.LEFT_PAREN else N.SUBSCRIPT_EXPR, left.first_token, atom.last_token, [left, atom])
+				left = _node(
+					N.CALL_EXPR if open == K.LEFT_PAREN else N.SUBSCRIPT_EXPR,
+					left.first_token,
+					atom.last_token,
+					[left, atom]
+				)
 				continue
-		if _text() == "." and 21 >= minimum:
+		if _text() == "." and Precedence.MEMBER >= minimum:
 			var operator := _index()
 			position += 1
 			var right = _prefix()
 			left = _node(N.MEMBER_EXPR, left.first_token, right.last_token, [left, right], operator)
 			continue
 		var op := _text()
-		var precedence: int = PRECEDENCE.get(op, -1)
-		if precedence < minimum or precedence < 0:
+		var precedence: int = PRECEDENCE.get(op, Precedence.UNKNOWN)
+		if precedence < minimum or precedence == Precedence.UNKNOWN:
 			break
 		if op == "not" and _text(1) != "in":
 			break
@@ -148,13 +217,24 @@ func _expression(minimum: int):
 		if op == "not":
 			position += 1
 		if op == "if":
-			var condition = _expression(3)
+			var condition = _expression(Precedence.CONDITIONAL)
 			if _text() != "else":
-				left = _node(N.OPAQUE_EXPRESSION, left.first_token, condition.last_token, [left, condition])
+				left = _node(
+					N.OPAQUE_EXPRESSION,
+					left.first_token,
+					condition.last_token,
+					[left, condition]
+				)
 				continue
 			position += 1
-			var alternative = _expression(3)
-			left = _node(N.CONDITIONAL_EXPR, left.first_token, alternative.last_token, [left, condition, alternative], operator)
+			var alternative = _expression(Precedence.CONDITIONAL)
+			left = _node(
+				N.CONDITIONAL_EXPR,
+				left.first_token,
+				alternative.last_token,
+				[left, condition, alternative],
+				operator
+			)
 			continue
 		if op in ["as", "is"]:
 			var negated := op == "is" and _text() == "not"
@@ -162,14 +242,19 @@ func _expression(minimum: int):
 				position += 1
 			# The right operand is a syntactic type name (possibly qualified or
 			# parameterized), so it cannot consume a following binary operator.
-			var type_name = _expression(21)
-			left = _node(N.CAST_EXPR if op == "as" else N.TYPE_CHECK_EXPR, left.first_token, type_name.last_token, [left, type_name], operator)
+			var type_name = _expression(Precedence.MEMBER)
+			left = _node(
+				N.CAST_EXPR if op == "as" else N.TYPE_CHECK_EXPR,
+				left.first_token,
+				type_name.last_token,
+				[left, type_name],
+				operator
+			)
 			left.attributes["negated"] = negated
 			continue
-		var right = _expression(precedence if precedence == 1 else precedence + 1)
-		var kind := N.BINARY_EXPR
-		if precedence == 1:
-			kind = N.ASSIGNMENT_EXPR
+		var is_assignment := precedence == Precedence.ASSIGNMENT
+		var right = _expression(precedence if is_assignment else precedence + 1)
+		var kind := N.ASSIGNMENT_EXPR if is_assignment else N.BINARY_EXPR
 		left = _node(kind, left.first_token, right.last_token, [left, right], operator)
 	return left
 
@@ -183,15 +268,21 @@ func _prefix():
 		return atom
 	var token = tokens[atom]
 	if token.text in ["+", "-", "~", "!", "not", "await"]:
-		var precedence := 15
+		var precedence := Precedence.UNARY_SIGN
 		if token.text in ["not", "!"]:
-			precedence = 6
+			precedence = Precedence.LOGICAL_NOT
 		elif token.text == "~":
-			precedence = 16
+			precedence = Precedence.BIT_NOT
 		elif token.text == "await":
-			precedence = 19
+			precedence = Precedence.AWAIT
 		var operand = _expression(precedence)
-		return _node(N.AWAIT_EXPR if token.text == "await" else N.UNARY_EXPR, atom, operand.last_token, [operand], atom)
+		return _node(
+			N.AWAIT_EXPR if token.text == "await" else N.UNARY_EXPR,
+			atom,
+			operand.last_token,
+			[operand],
+			atom
+		)
 	if token.kind in [K.DOLLAR, K.PERCENT]:
 		# Bare node paths are lexical paths; '/' here is not division.
 		var end: int = atom + 1
